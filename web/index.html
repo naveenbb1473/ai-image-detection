@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI Image Detection · DINOv2</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f6f9;color:#192139;font:16px/1.55 system-ui}main{width:min(1040px,92%);margin:auto}header,footer{display:flex;align-items:center;justify-content:space-between;padding:24px 0;font-size:14px}header{border-bottom:1px solid #dde0ea}header b{display:flex;align-items:center;gap:10px}i{display:block;width:28px;height:28px;border:6px double white;outline:2px solid #5045ce;background:#5045ce;border-radius:7px}a{color:#483ebe}h1{font-size:clamp(32px,5vw,54px);letter-spacing:-.05em;margin:40px 0 0;line-height:1.2}p,small,footer{color:#59647a}p{margin:10px 0 26px}section{display:grid;grid-template-columns:1.25fr 1fr;background:white;border-radius:20px;padding:24px;gap:30px;border:1px solid #e0e3eb;box-shadow:0 12px 36px #21315309}
+label,button{cursor:pointer}#drop{position:relative;display:grid;place-items:center;background:#f6f6ff;border:2px dashed #c5c4ec;border-radius:14px;min-height:340px;text-align:center;overflow:hidden}#drop:hover{border-color:#5045ce}svg{display:block;margin:0 auto 16px}small{display:block;font-size:13px;margin:6px 0}input{max-width:100%;font:inherit;font-size:14px}#photo{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}#drop:focus-within{outline:2px solid #5045ce}img{width:100%;max-height:430px;object-fit:contain}aside{padding:10px 8px}h2{font-size:19px;margin:0 0 12px}button{width:100%;background:#5045ce;border:none;color:white;font:600 16px system-ui;padding:14px;border-radius:10px;margin:22px 0 6px}button:disabled{opacity:.52;cursor:default}output{display:block;font-weight:600;margin-top:20px}canvas{width:100%;image-rendering:pixelated;border-radius:8px}details{margin-top:16px}summary{cursor:pointer;color:#483ebe}footer{gap:18px;flex-wrap:wrap} @media(max-width:700px){section{grid-template-columns:1fr;padding:14px;gap:10px}#drop{min-height:220px}}
+</style>
+<main>
+<header><b><i></i> Image Forensics</b><a href="https://github.com/naveenbb1473/ai-image-detection">GitHub ↗</a></header>
+<h1>AI image detection</h1>
+<p>Explore an image with DINOv2. Load the trained classifier to estimate whether it was AI-generated.</p>
+<section><label id="drop"><span id="promptText"><svg width="52" height="52" viewBox="0 0 48 48" fill="none" stroke="#5045ce" stroke-width="2.4"><rect x="4" y="5" width="40" height="38" rx="8"/><circle cx="16" cy="17" r="4"/><path d="M5 35l10-9 6 5 10-12 13 15"/></svg><b>Choose or drop an image</b><small>JPEG, PNG or WebP · Up to 15 MB</small></span><img id="preview" hidden alt="Selected image"><input aria-label="Choose image" id="photo" type="file" accept="image/png,image/jpeg,image/webp"></label>
+<aside><h2>Analysis settings</h2>
+<label for="weights"><b>Classifier checkpoint</b></label>
+<small>Choose best_model.pth from the project's checkpoints folder. Without it, only the feature map is available.</small>
+<input type="file" id="weights" accept=".pth,.pt">
+<button disabled id="run">Generate feature map</button>
+<small>First run downloads an 89 MB model. Your image and checkpoint stay in this browser.</small>
+<output id="result" aria-live="polite">Choose an image to begin.</output>
+<div id="map" hidden><h3>Patch similarity</h3><canvas width="16" height="16" id="grid"></canvas><small>Brighter patches have higher cosine similarity to the global image feature. This map alone cannot identify AI generation.</small></div>
+</aside></section>
+<footer><span>DINOv2 ViT-S/14 · Research prototype</span><span>Trained for Stable Diffusion images. Predictions can be wrong.</span></footer>
+</main>
+<script>
+const $=id=>document.getElementById(id),photo=$('photo'),weights=$('weights'),run=$('run'),preview=$('preview'),result=$('result');
+let session, imageReady=false;
+function reset(){ $('map').hidden=true;run.disabled=!imageReady;run.textContent=weights.files.length?'Analyze image':'Generate feature map';result.textContent=imageReady?'Ready · Click the image to replace it.':'Choose an image to begin.' }
+weights.onchange=reset;
+photo.onchange=()=>{
+ const f=photo.files[0];if(!f)return;
+ imageReady=false;reset();preview.hidden=true;$('promptText').hidden=false;
+ if(!['image/jpeg','image/png','image/webp'].includes(f.type)||f.size>15*1024**2){result.textContent='Select a JPEG, PNG or WebP up to 15 MB.';return}
+ const url=URL.createObjectURL(f);
+ preview.onload=()=>{URL.revokeObjectURL(url);imageReady=true;preview.hidden=false;$('promptText').hidden=true;reset()};
+ preview.onerror=()=>{URL.revokeObjectURL(url);result.textContent='Unable to read this image.'};preview.src=url;
+};
+// Read only uncompressed float storage from this project's torch.save ZIP format.
+// Never evaluate Python pickle data or load optimizer tensors.
+function parseHead(buffer){
+ const view=new DataView(buffer),u=i=>view.getUint32(i,true),s=i=>view.getUint16(i,true);
+ const fail=()=>{throw Error('Choose the original linear or MLP best_model.pth saved by src/train.py.')};
+ let end=buffer.byteLength-22;
+ if(end<0||u(end)!==0x06054b50)fail();
+ let pos=u(end+16),parts=[];
+ for(let i=0;i<s(end+10);i++){
+  if(u(pos)!==0x02014b50)fail();
+  const n=s(pos+28),name=new TextDecoder().decode(new Uint8Array(buffer,pos+46,n)),match=name.match(/\/data\/([0-3])$/);
+  if(match){
+   let p=u(pos+42),size=u(pos+24);
+   if(s(pos+10)!==0||size%4||u(p)!==0x04034b50)fail();
+   const start=p+30+s(p+26)+s(p+28);
+   parts[+match[1]]=new Float32Array(buffer.slice(start,start+size));
+  }
+  pos+=46+n+s(pos+30)+s(pos+32);
+ }
+ if(parts[0]?.length===768&&parts[1]?.length===2)return parts.slice(0,2);
+ if(parts.map(x=>x.length).join(',')==='98304,256,512,2')return parts;
+ fail();
+}
+function dense(x,w,b){return b.map((v,i)=>{for(let j=0;j<x.length;j++)v+=w[i*x.length+j]*x[j];return v})}
+function predict(x,[w,b,v,c]){
+ let y=dense(x,w,b);if(v)y=dense(y.map(t=>Math.max(t,0)),v,c);
+ let a=1/(1+Math.exp(y[0]-y[1]));if(!Number.isFinite(a))throw Error('Invalid checkpoint values.');
+ return (a>.5?'AI-generated':'Real')+' · AI score '+(100*a).toFixed(1)+'% · Real score '+(100-100*a).toFixed(1)+'%';
+}
+function input(){
+ const c=document.createElement('canvas');c.width=c.height=224;
+ const ctx=c.getContext('2d');ctx.imageSmoothingQuality='high';ctx.drawImage(preview,0,0,224,224);
+ const d=ctx.getImageData(0,0,224,224).data,n=224*224,t=new Float32Array(3*n);
+ for(let k=0;k<3;k++)for(let i=0;i<n;i++)t[k*n+i]=(d[4*i+k]/255-[.485,.456,.406][k])/[.229,.224,.225][k];
+ return t;
+}
+function draw(data){
+ const x=data.subarray(0,384),ctx=$('grid').getContext('2d'),values=[];
+ for(let i=1;i<=256;i++){
+  let y=data.subarray(i*384,(i+1)*384);
+  values.push(x.reduce((a,v,j)=>a+v*y[j],0)/(Math.hypot(...x)*Math.hypot(...y)||1));
+ }
+ const lo=Math.min(...values),range=Math.max(...values)-lo||1;
+ values.forEach((v,i)=>{const t=(v-lo)/range;ctx.fillStyle='hsl('+(250-78*t)+' 78% '+(17+60*t)+'%)';ctx.fillRect(i%16,i>>4,1,1)});
+ $('map').hidden=false;
+}
+run.onclick=async()=>{
+ run.disabled=photo.disabled=weights.disabled=true;$('map').hidden=true;
+ try{
+  const f=weights.files[0];if(f&&f.size>16000000)throw Error('Select the small classifier checkpoint only.');
+  const head=f?parseHead(await f.arrayBuffer()):null;
+  result.textContent='Loading DINOv2…';
+  const base='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';
+  const ort=await import(base+'ort.min.mjs');ort.env.wasm.numThreads=1;ort.env.wasm.wasmPaths=base;
+  if(!session)session=await ort.InferenceSession.create('https://huggingface.co/onnx-community/dinov2-small/resolve/main/onnx/model.onnx',{executionProviders:['wasm']});
+  result.textContent='Analyzing image…';
+  const out=await session.run({[session.inputNames[0]]:new ort.Tensor('float32',input(),[1,3,224,224])});
+  const features=Object.values(out).find(t=>t.data.length===257*384);
+  if(!features)throw Error('Unexpected model output. The 16 × 16 patch grid is unavailable.');
+  draw(features.data);result.textContent=head?predict(features.data.subarray(0,384),head):'Feature map ready. Load a checkpoint for classification.';
+ }catch(e){result.textContent='Analysis failed. '+e.message}
+ finally{run.disabled=photo.disabled=weights.disabled=false}
+};
+</script></html>
