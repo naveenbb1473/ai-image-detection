@@ -1,0 +1,12 @@
+# Streamlit Community Cloud CPU runtime. Keep CUDA training dependencies at the repo root.
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.10.0+cpu
+torchvision==0.25.0+cpu
+streamlit>=1.52,<2
+numpy>=2.3
+pandas>=2.3.3
+pillow>=12
+matplotlib>=3.10.7
+requests>=2.32
+google-genai>=2.0.0
+python-dotenv>=1.0
